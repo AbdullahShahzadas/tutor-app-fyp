@@ -1,0 +1,227 @@
+rules_version = '2';
+
+// Firestore Security Rules for the Tutor App (FYP).
+//
+// Big idea for beginners: these rules run on Google's servers, NOT in the
+// app. Even if someone hacks the app, these rules still say no. Never rely
+// on hiding buttons in the UI for security — enforce it here.
+//
+// How to read a line like:
+//   allow update: if isOwner(userId) || isAdmin();
+// "This write is allowed when the signed-in user's ID matches the document
+//  ID, OR when the user has the admin custom claim."
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------- helper functions ----------------
+
+    // Is anyone signed in at all?
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Does the signed-in user's ID match the given ID?
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Admin power comes ONLY from the Firebase custom claim
+    // (request.auth.token.admin), which is set server-side.
+    // A user can NEVER grant themselves admin by editing a document.
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    // Allowed booking states (must match docs/DATABASE_DESIGN.md).
+    function validStatus(s) {
+      return s in ['pending', 'accepted', 'rejected', 'cancelled', 'completed'];
+    }
+
+    // Forces the client to use FieldValue.serverTimestamp().
+    // In rules, the serverTimestamp placeholder arrives as request.time,
+    // so this rejects any date the app made up itself.
+    function usesServerTimestamp(ts) {
+      return ts == request.time;
+    }
+
+    // ---------------- users ----------------
+    // One document per account. Document ID == Firebase Auth UID.
+    match /users/{userId} {
+
+      // Sign-up: you may only create YOUR OWN document, and you may only
+      // pick 'student' or 'tutor'. Nobody registers themselves as admin.
+      allow create: if isOwner(userId)
+        && request.resource.data.role in ['student', 'tutor']
+        && usesServerTimestamp(request.resource.data.createdAt);
+
+      // You can read only your own profile (admins can read all, for support).
+      allow read: if isOwner(userId) || isAdmin();
+
+      // You may edit your name/photo, but role, email and createdAt are
+      // locked: roles change only via server-side custom claims.
+      allow update: if isOwner(userId)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt
+        || isAdmin();
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- tutorProfiles ----------------
+    // Document ID == tutor's UID. userId field must match it.
+    match /tutorProfiles/{tutorId} {
+
+      // Anyone signed in can browse APPROVED tutors.
+      // A tutor can always see their own profile (any status).
+      allow read: if isSignedIn() && (
+        resource.data.verificationStatus == 'approved'
+        || isOwner(tutorId)
+        || isAdmin()
+      );
+
+      // A tutor creates their own profile, but it ALWAYS starts as
+      // 'pending'. Nobody approves themselves.
+      allow create: if isOwner(tutorId)
+        && request.resource.data.userId == tutorId
+        && request.resource.data.verificationStatus == 'pending'
+        && usesServerTimestamp(request.resource.data.createdAt);
+
+      // The owner may edit bio/price/subjects, but the verification
+      // decision is admin-only: it must stay exactly as it was.
+      allow update: if (
+        isOwner(tutorId)
+        && request.resource.data.verificationStatus == resource.data.verificationStatus
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+      ) || isAdmin();
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- availability ----------------
+    // Tutor's bookable time slots.
+    match /availability/{slotId} {
+
+      // Signed-in users can see FREE slots. A tutor also sees their own
+      // booked slots. (Queries must filter isBooked == false to match.)
+      allow read: if isSignedIn() && (
+        resource.data.isBooked == false
+        || isOwner(resource.data.tutorId)
+        || isAdmin()
+      );
+
+      // Only the owning tutor creates their slots, always under their own ID.
+      allow create: if isSignedIn()
+        && request.resource.data.tutorId == request.auth.uid;
+
+      // Only the owning tutor edits their slots, and a slot can never be
+      // reassigned to another tutor.
+      // NOTE: flipping isBooked true (when a booking is made) is done by a
+      // Cloud Function in a transaction, NOT by clients — see the notes in
+      // docs/DATABASE_DESIGN.md. Letting students flip it would allow
+      // booking a slot without creating a booking.
+      allow update: if (
+        isOwner(resource.data.tutorId)
+        && request.resource.data.tutorId == resource.data.tutorId
+      ) || isAdmin();
+
+      allow delete: if isOwner(resource.data.tutorId) || isAdmin();
+    }
+
+    // ---------------- bookings ----------------
+    // The heart of the app. The state machine is enforced HERE,
+    // not just in the app's buttons.
+    match /bookings/{bookingId} {
+
+      // Local helpers: the two parties of THIS booking document.
+      function isStudent() {
+        return isSignedIn() && resource.data.studentId == request.auth.uid;
+      }
+      function isTutor() {
+        return isSignedIn() && resource.data.tutorId == request.auth.uid;
+      }
+
+      // Only the student, the tutor, or an admin may see a booking.
+      allow read: if isStudent() || isTutor() || isAdmin();
+
+      // A student books for THEMSELVES only, always starting as 'pending',
+      // with a server timestamp. Price is copied from the tutor profile at
+      // booking time (a Cloud Function re-validates it against the profile).
+      allow create: if isSignedIn()
+        && request.resource.data.studentId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && validStatus(request.resource.data.status)
+        && request.resource.data.price is number
+        && request.resource.data.topic is string
+        && usesServerTimestamp(request.resource.data.createdAt);
+
+      allow update: if isAdmin() || (
+        // TUTOR decision: pending -> accepted | rejected.
+        // Only status (+ an optional note + timestamp) may change.
+        // price, studentId, tutorId and everything else are locked forever.
+        isTutor()
+        && resource.data.status == 'pending'
+        && request.resource.data.status in ['accepted', 'rejected']
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'tutorNote', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+      ) || (
+        // STUDENT cancellation: pending | accepted -> cancelled.
+        // Same idea: only status (+ optional note + timestamp) may change.
+        isStudent()
+        && resource.data.status in ['pending', 'accepted']
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'studentNote', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- notifications ----------------
+    match /notifications/{notificationId} {
+
+      // Clients can NEVER create notifications.
+      // Only Cloud Functions may create them: the Admin SDK bypasses these
+      // rules entirely. This stops anyone faking "booking accepted" alerts.
+      allow create: if false;
+
+      // The recipient reads their own notifications and may mark them read.
+      // 'read' is the ONLY field they may change.
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow update: if (
+        isOwner(resource.data.userId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['read'])
+      ) || isAdmin();
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- reports ----------------
+    match /reports/{reportId} {
+
+      // Any signed-in user can file a report, but only as THEMSELVES
+      // (reporterId must be their own UID), and it always starts 'open'.
+      allow create: if isSignedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.status == 'open'
+        && usesServerTimestamp(request.resource.data.createdAt);
+
+      // Only admins triage reports.
+      allow read, update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- default deny ----------------
+    // Any collection not listed above stays completely closed.
+    // (In Firestore, access is granted only when a rule above allows it;
+    // this is documentation-as-code, defense in depth.)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
