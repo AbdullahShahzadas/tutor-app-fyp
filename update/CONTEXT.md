@@ -24,7 +24,7 @@ Team:
 - AI assistant recommends only real, admin-approved tutors (never invents
   listings) and is clearly labeled AI. `@TutorID` codes route to a tutor.
 - In-app audio calls never show personal phone numbers.
-- Repo is private; only the 3 team members have access.
+- Repo is public to view (2026-12-17); only the 3 team members can edit.
 
 ## Current status (2026-12-17)
 

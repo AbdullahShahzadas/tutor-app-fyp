@@ -28,9 +28,9 @@ for the team. Then commit and push.
   short and factual — no guessing, mark unsure things as TBD.
 - Code changes: work on your own branch, open a Pull Request to `main`.
   The owner (Abdullah Shahzad) merges.
-- This repo is **private**. Only the three team members have access.
-  Do not share the code, screenshots of code, or `google-services.json`
-  outside the team.
+- This repo is **public to view** (owner's decision, 2026-12-17): anyone
+  can see the code and result, but only the three team members can edit.
+  Still never share `google-services.json` or any secret outside the team.
 - Never commit secrets: no passwords, API keys, or `google-services.json`
   (it is in `.gitignore`; get the file from the owner directly).
 

@@ -32,3 +32,7 @@ team can see what was decided and done. Newest entries at the bottom.
 8. Abdullah's Muse checks this repo every 3 hours and reports Saim's and
    Muzaffar's updates to him. Whatever you write in `update/` is how the
    team stays in sync.
+9. Both teammates accepted their invitations the same day.
+10. **Repo made public to view** (Abdullah's decision, later same day,
+    replacing the private setting): anyone with the link can see the code
+    and result; only Abdullah, Saim and Muzaffar can edit.
