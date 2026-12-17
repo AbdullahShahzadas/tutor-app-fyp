@@ -10,6 +10,8 @@ work from here.
 
 1. `CONTEXT.md` — what the project is, current status, decisions, rules.
 2. `TASKS.md` — shared task list (who is doing what).
+   `STATUS.md` — how much of the app is done, what is missing, frontend screens.
+   `CHAT-LOG.md` — owner's Muse chat decisions, shared with the team.
 3. The three personal logs — what each person last did:
    - `abdullah-shahzad.md` (owner)
    - `saim-abbas.md`
