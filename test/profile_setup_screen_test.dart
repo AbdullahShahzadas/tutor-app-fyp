@@ -14,7 +14,7 @@ void main() {
       ),
     );
 
-    expect(find.text('Set up your tutor profile'), findsOneWidget);
+    expect(find.text('My tutor profile'), findsOneWidget);
     expect(find.text('About you'), findsOneWidget);
     expect(find.text('Short bio'), findsOneWidget);
     expect(find.text('Subjects (separate with commas)'), findsOneWidget);

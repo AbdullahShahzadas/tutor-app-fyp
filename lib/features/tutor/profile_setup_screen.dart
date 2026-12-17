@@ -1,16 +1,22 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import '../../core/constants.dart';
 import '../../models/tutor_profile.dart';
 import '../../providers/app_providers.dart';
 import '../../providers/tutor_providers.dart';
 import '../../widgets/app_button.dart';
 
-/// Multi-step wizard where a tutor creates their public profile.
+/// Multi-step wizard where a tutor creates/edits their public profile
+/// (SRS FR-03, FR-04, FR-08).
 ///
-/// Steps: 1) bio + subjects, 2) qualifications, 3) price + experience,
+/// Steps: 1) bio + subjects + city + mode, 2) qualifications +
+/// evidence upload, 3) fee type/amount + experience + availability,
 /// 4) topics. Saving writes to Firestore through [TutorRepository].
 /// New profiles always start with verificationStatus 'pending';
-/// an admin reviews them later.
+/// an admin reviews the documents later (FR-05).
 class ProfileSetupScreen extends ConsumerStatefulWidget {
   const ProfileSetupScreen({super.key});
 
@@ -26,7 +32,7 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
     'Chemistry',
     'Biology',
     'English',
-    'French',
+    'Urdu',
     'Essay writing',
     'Exam prep',
     'Homework help',
@@ -35,30 +41,56 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
 
   int _step = 0;
   bool _saving = false;
+  bool _uploading = false;
+  bool _loaded = false;
   String? _error;
 
   final _bio = TextEditingController();
   final _subjects = TextEditingController();
-  final _price = TextEditingController();
+  final _feeAmount = TextEditingController();
   final _experience = TextEditingController();
+  final _availability = TextEditingController();
 
   final _qualTitle = TextEditingController();
   final _qualInstitution = TextEditingController();
   final _qualYear = TextEditingController();
 
   final List<Map<String, String>> _qualifications = [];
+  final List<String> _evidenceUrls = [];
   final Set<String> _topics = {};
+  String? _city;
+  TeachingMode _mode = TeachingMode.online;
+  FeeType _feeType = FeeType.perHour;
 
   @override
   void dispose() {
     _bio.dispose();
     _subjects.dispose();
-    _price.dispose();
+    _feeAmount.dispose();
     _experience.dispose();
+    _availability.dispose();
     _qualTitle.dispose();
     _qualInstitution.dispose();
     _qualYear.dispose();
     super.dispose();
+  }
+
+  void _fillFrom(TutorProfile? profile) {
+    if (_loaded || profile == null) return;
+    _loaded = true;
+    _bio.text = profile.bio;
+    _subjects.text = profile.subjects.join(', ');
+    _availability.text = profile.availability;
+    if (profile.feeAmount > 0) {
+      _feeAmount.text = profile.feeAmount.round().toString();
+    }
+    _experience.text = profile.experienceYears.toString();
+    _qualifications.addAll(profile.qualifications);
+    _evidenceUrls.addAll(profile.evidenceUrls);
+    _topics.addAll(profile.topics);
+    _city = profile.city.isEmpty ? null : profile.city;
+    _mode = profile.teachingMode;
+    _feeType = profile.feeType;
   }
 
   void _addQualification() {
@@ -84,24 +116,51 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
     });
   }
 
+  /// Picks a degree/certificate photo and uploads it as evidence
+  /// for admin verification (FR-04).
+  Future<void> _uploadEvidence() async {
+    final uid = ref.read(currentUserProvider)?.uid;
+    if (uid == null) return;
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 80,
+    );
+    if (picked == null) return;
+    setState(() {
+      _uploading = true;
+      _error = null;
+    });
+    try {
+      final url = await ref
+          .read(tutorRepositoryProvider)
+          .uploadEvidence(uid, File(picked.path));
+      setState(() => _evidenceUrls.add(url));
+    } catch (_) {
+      setState(() => _error =
+          'Upload failed. Check your connection and try again.');
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
   List<String> _subjectList() => _subjects.text
       .split(',')
       .map((s) => s.trim())
       .where((s) => s.isNotEmpty)
       .toList();
 
-  /// Returns an error message when something is missing or invalid,
-  /// or null when the form is ready to save.
   String? _validate() {
     if (_bio.text.trim().isEmpty) {
       return 'Please write a short bio about yourself.';
     }
     if (_subjectList().isEmpty) {
-      return 'Please add at least one subject, for example: Math, Physics.';
+      return 'Please add at least one subject, for example: Mathematics, Physics.';
     }
-    final price = double.tryParse(_price.text.trim());
-    if (price == null || price <= 0) {
-      return 'Please enter a valid hourly price, for example: 40.';
+    if (_feeType != FeeType.negotiable) {
+      final fee = double.tryParse(_feeAmount.text.trim());
+      if (fee == null || fee <= 0) {
+        return 'Please enter a valid fee in Rs, for example: 1500.';
+      }
     }
     final experience = int.tryParse(_experience.text.trim());
     if (experience == null || experience < 0) {
@@ -116,8 +175,8 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
       setState(() => _error = validationError);
       return;
     }
-    final uid = ref.read(currentUserProvider)?.uid;
-    if (uid == null) {
+    final me = ref.read(currentUserProvider);
+    if (me == null) {
       setState(() => _error = 'You must be logged in to save a profile.');
       return;
     }
@@ -126,22 +185,32 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
       _error = null;
     });
     try {
+      final feeAmount = _feeType == FeeType.negotiable
+          ? 0.0
+          : double.parse(_feeAmount.text.trim());
       final profile = TutorProfile(
-        userId: uid,
+        userId: me.uid,
+        displayName: me.displayName,
         bio: _bio.text.trim(),
         subjects: _subjectList(),
         qualifications: List.of(_qualifications),
+        evidenceUrls: List.of(_evidenceUrls),
         experienceYears: int.parse(_experience.text.trim()),
-        hourlyPrice: double.parse(_price.text.trim()),
+        city: _city ?? '',
+        teachingMode: _mode,
+        availability: _availability.text.trim(),
+        feeType: _feeType,
+        feeAmount: feeAmount,
+        hourlyPrice: feeAmount,
         topics: _topics.toList(),
       );
-      await ref.read(tutorRepositoryProvider).saveProfile(uid, profile);
-      // Reload the profile wherever it is watched.
-      ref.invalidate(tutorProfileProvider(uid));
+      await ref.read(tutorRepositoryProvider).saveProfile(me.uid, profile);
+      ref.invalidate(tutorProfileProvider(me.uid));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Profile saved! An admin will review it soon.'),
+            content: Text(
+                'Profile saved! An admin will review your documents.'),
           ),
         );
         Navigator.pop(context);
@@ -160,8 +229,12 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final me = ref.watch(currentUserProvider);
+    if (me != null) {
+      _fillFrom(ref.watch(tutorProfileProvider(me.uid)).valueOrNull);
+    }
     return Scaffold(
-      appBar: AppBar(title: const Text('Set up your tutor profile')),
+      appBar: AppBar(title: const Text('My tutor profile')),
       body: Stepper(
         currentStep: _step,
         onStepContinue: () {
@@ -237,8 +310,33 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
                   controller: _subjects,
                   decoration: const InputDecoration(
                     labelText: 'Subjects (separate with commas)',
-                    hintText: 'Math, Physics',
+                    hintText: 'Mathematics, Physics',
                   ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: _city,
+                  decoration: const InputDecoration(labelText: 'City'),
+                  items: AppConstants.cities
+                      .map((city) =>
+                          DropdownMenuItem(value: city, child: Text(city)))
+                      .toList(),
+                  onChanged: (value) => setState(() => _city = value),
+                ),
+                const SizedBox(height: 12),
+                SegmentedButton<TeachingMode>(
+                  segments: const [
+                    ButtonSegment(
+                        value: TeachingMode.online, label: Text('Online')),
+                    ButtonSegment(
+                        value: TeachingMode.inPerson,
+                        label: Text('In person')),
+                    ButtonSegment(
+                        value: TeachingMode.both, label: Text('Both')),
+                  ],
+                  selected: {_mode},
+                  onSelectionChanged: (selection) =>
+                      setState(() => _mode = selection.first),
                 ),
               ],
             ),
@@ -250,7 +348,9 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'Add your degrees or certificates. This step is optional.',
+                  'Add your degrees or certificates, then upload a photo '
+                  'of each as evidence. An admin verifies them before '
+                  'your profile shows a Verified badge.',
                 ),
                 const SizedBox(height: 8),
                 for (final q in _qualifications)
@@ -281,7 +381,7 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
                   controller: _qualInstitution,
                   decoration: const InputDecoration(
                     labelText: 'School or university',
-                    hintText: 'University of Toronto',
+                    hintText: 'University of the Punjab',
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -299,22 +399,59 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
                   icon: const Icon(Icons.add),
                   label: const Text('Add qualification'),
                 ),
+                const SizedBox(height: 16),
+                Text(
+                  'Evidence uploaded: ${_evidenceUrls.length} document(s)',
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _uploading ? null : _uploadEvidence,
+                  icon: _uploading
+                      ? const SizedBox(
+                          height: 18,
+                          width: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.upload_file),
+                  label: const Text('Upload degree / certificate photo'),
+                ),
               ],
             ),
           ),
           Step(
-            title: const Text('Price and experience'),
+            title: const Text('Fee and experience'),
             isActive: _step >= 2,
             content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextField(
-                  controller: _price,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Hourly price (CAD)',
-                    hintText: '40',
-                  ),
+                SegmentedButton<FeeType>(
+                  segments: const [
+                    ButtonSegment(
+                        value: FeeType.perHour, label: Text('Per hour')),
+                    ButtonSegment(
+                        value: FeeType.perLecture,
+                        label: Text('Per lecture')),
+                    ButtonSegment(
+                        value: FeeType.negotiable,
+                        label: Text('Negotiable')),
+                  ],
+                  selected: {_feeType},
+                  onSelectionChanged: (selection) =>
+                      setState(() => _feeType = selection.first),
                 ),
+                if (_feeType != FeeType.negotiable) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _feeAmount,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: _feeType == FeeType.perHour
+                          ? 'Fee per hour (Rs)'
+                          : 'Fee per lecture (Rs)',
+                      hintText: '1500',
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TextField(
                   controller: _experience,
@@ -322,6 +459,14 @@ class _ProfileSetupScreenState extends ConsumerState<ProfileSetupScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Years of teaching experience',
                     hintText: '3',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _availability,
+                  decoration: const InputDecoration(
+                    labelText: 'Availability',
+                    hintText: 'e.g. Weekdays 4-8 pm, weekends mornings',
                   ),
                 ),
               ],

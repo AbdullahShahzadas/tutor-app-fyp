@@ -1,5 +1,5 @@
 name: tutor_app_fyp
-description: Tutor marketplace Final Year Project. One Flutter/Dart codebase for Android and iOS, Firebase backend.
+description: Tutor Finder — AI-assisted tutor discovery and booking app for Android. Final Year Project (Flutter + Firebase).
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -10,11 +10,13 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_riverpod: ^2.6.1
-  # Firebase backend (Milestone 2). Config files (google-services.json)
-  # are added separately; see WINDOWS_SETUP / Milestone 2 notes.
+  # Firebase backend. Android config file (google-services.json) goes in
+  # android/app/ — see WINDOWS_SETUP.md. Android only (decision 2026-12-17).
   firebase_core:
   firebase_auth:
   cloud_firestore:
+  firebase_storage:
+  image_picker:
 
 dev_dependencies:
   flutter_test:

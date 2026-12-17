@@ -1,0 +1,10 @@
+{
+  "name": "tutor-finder-functions",
+  "description": "Cloud Functions for Tutor Finder: notifications (FR-16) and rating updates.",
+  "engines": { "node": "20" },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^12.0.0",
+    "firebase-functions": "^5.0.0"
+  }
+}

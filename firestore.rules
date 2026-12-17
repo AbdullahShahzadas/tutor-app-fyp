@@ -158,6 +158,14 @@ service cloud.firestore {
         && usesServerTimestamp(request.resource.data.createdAt);
 
       allow update: if isAdmin() || (
+        // TUTOR completion: accepted -> completed (lesson done).
+        isTutor()
+        && resource.data.status == 'accepted'
+        && request.resource.data.status == 'completed'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'tutorNote', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+      ) || (
         // TUTOR decision: pending -> accepted | rejected.
         // Only status (+ an optional note + timestamp) may change.
         // price, studentId, tutorId and everything else are locked forever.
@@ -213,6 +221,115 @@ service cloud.firestore {
 
       // Only admins triage reports.
       allow read, update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+
+    // ---------------- studentProfiles ----------------
+    // Learning requirements (FR-02). Private to the owner.
+    match /studentProfiles/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create, update: if isOwner(userId)
+        && request.resource.data.userId == userId;
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- conversations + messages ----------------
+    // Direct messaging (FR-11). Only the two participants may read
+    // or write. participants = [studentId, tutorId].
+    match /conversations/{conversationId} {
+      function isParticipant() {
+        return isSignedIn()
+          && request.auth.uid in resource.data.participants;
+      }
+
+      allow read: if isParticipant() || isAdmin();
+
+      // The creator must be one of the two participants.
+      allow create: if isSignedIn()
+        && request.auth.uid in request.resource.data.participants
+        && request.resource.data.participants.size() == 2;
+
+      // Only the preview fields may change after creation.
+      allow update: if isParticipant()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['lastMessage', 'updatedAt']);
+
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        function parentParticipants() {
+          return get(/databases/$(database)/documents/conversations/$(conversationId))
+            .data.participants;
+        }
+        allow read: if isSignedIn()
+          && request.auth.uid in parentParticipants();
+        // You can only send messages as yourself.
+        allow create: if isSignedIn()
+          && request.auth.uid in parentParticipants()
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string
+          && usesServerTimestamp(request.resource.data.createdAt);
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // ---------------- payments ----------------
+    // Payment + commission records (FR-14, FR-15). The student who
+    // paid creates the record; amounts are locked afterwards.
+    // NOTE: for production, move creation into a Cloud Function so
+    // commission cannot be tampered with (see functions/index.js).
+    match /payments/{paymentId} {
+      allow read: if isSignedIn() && (
+        resource.data.studentId == request.auth.uid
+        || resource.data.tutorId == request.auth.uid
+        || isAdmin()
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.studentId == request.auth.uid
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.commissionAmount is number
+        && request.resource.data.commissionAmount >= 0
+        && usesServerTimestamp(request.resource.data.createdAt);
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------------- reviews ----------------
+    // Post-session reviews (FR-17). One per booking (doc ID = booking
+    // ID). Public to signed-in users so profiles can show them.
+    match /reviews/{bookingId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.studentId == request.auth.uid
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && usesServerTimestamp(request.resource.data.createdAt);
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------------- calls ----------------
+    // Audio-call signaling (FR-12). Only caller/callee see a call.
+    // Phone numbers are never stored here.
+    match /calls/{callId} {
+      allow read: if isSignedIn() && (
+        resource.data.callerId == request.auth.uid
+        || resource.data.calleeId == request.auth.uid
+        || isAdmin()
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.callerId == request.auth.uid
+        && request.resource.data.status == 'ringing'
+        && usesServerTimestamp(request.resource.data.createdAt);
+      // Either party may accept/decline/end; nothing else may change.
+      allow update: if isSignedIn() && (
+        resource.data.callerId == request.auth.uid
+        || resource.data.calleeId == request.auth.uid
+      ) && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'updatedAt'])
+        && request.resource.data.status
+             in ['accepted', 'declined', 'ended', 'missed'];
       allow delete: if isAdmin();
     }
 

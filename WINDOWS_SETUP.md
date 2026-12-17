@@ -53,3 +53,40 @@ complete. Tell Muse "setup is done" and we'll continue with Milestone 2
 - `flutter` not recognized → you didn't open a NEW terminal after the script.
 - Android licenses fail → open Android Studio once, let it finish its own
   first-time setup, then retry.
+
+## Firebase setup (needed before the app can log in)
+
+1. Go to https://console.firebase.google.com and create a project
+   (any name, e.g. `tutor-finder-fyp`). Google Analytics can stay off.
+2. Click **Add app → Android**. Package name must be exactly:
+   `com.as3.tutorfinder`
+3. Download **`google-services.json`** and put it in the project folder
+   `android/app/` (next to `build.gradle.kts`).
+4. In the Firebase console left menu:
+   - **Authentication → Sign-in method → Email/Password → Enable**
+   - **Firestore Database → Create database** (production mode)
+   - **Storage → Get started**
+5. Paste the security rules:
+   - Firestore → Rules tab → replace with the contents of `firestore.rules`
+     in this repo → Publish.
+   - Storage → Rules tab → replace with `storage.rules` → Publish.
+6. Run the app:
+   ```
+   flutter pub get
+   flutter run
+   ```
+   Pick your Android emulator or a real Android phone with USB debugging.
+
+## Making an admin account
+
+Admin rights come from a Firebase **custom claim**, set server-side only.
+After registering your account in the app, set the claim once with the
+Firebase Admin SDK (or ask the project owner). The app then opens the
+Admin panel automatically on next login.
+
+## Team workflow (GitHub)
+
+- Everyone clones this repo and works on their own branch.
+- `google-services.json` is the same file for the whole team — get it from
+  the project owner, never commit it (it is in `.gitignore`).
+- Push your branch and open a Pull Request; the owner merges.
